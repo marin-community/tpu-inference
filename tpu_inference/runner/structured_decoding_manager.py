@@ -75,6 +75,9 @@ class StructuredDecodingManager:
         self.runner.require_structured_out_cpu.fill(0)
 
         # vLLM's mask rows follow this list, including requests absent locally.
+        # Upstream vllm-project/tpu-inference#4046 lands the same row-order fix;
+        # when a refresh picks it up, keep this padded-row mapping so rows for
+        # requests scheduled on other DP ranks stay on padded logits rows.
         for cumulative_mask_idx, req_id in enumerate(
                 grammar_output.structured_output_request_ids):
             if req_id not in self.runner.input_batch.req_id_to_index:

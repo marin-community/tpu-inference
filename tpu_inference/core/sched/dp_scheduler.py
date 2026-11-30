@@ -1139,7 +1139,9 @@ class DPScheduler(SchedulerInterface):
         This method calls get_grammar_bitmask on each underlying scheduler and
         combines their outputs, similar to how other operations are handled.
         """
-        if not scheduler_output.rank_outputs:
+        # Skip the per-rank round-trip when no rank scheduled a structured
+        # output request this step (empty rank_outputs implies False).
+        if not scheduler_output.has_structured_output_requests:
             return None
 
         combined_structured_output_request_ids = []
