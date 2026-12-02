@@ -36,6 +36,7 @@ from vllm.model_executor.layers.quantization.base_config import (
 from vllm.model_executor.layers.vocab_parallel_embedding import (
     ParallelLMHead, UnquantizedEmbeddingMethod, VocabParallelEmbedding)
 
+from tpu_inference import envs
 from tpu_inference.layers.common.moe import \
     FusedMoEMethodBase as TpuFusedMoEMethodBase
 from tpu_inference.layers.common.process_weights.linear_weights import (
@@ -437,8 +438,19 @@ class VllmUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod,
         # Under Pathways, shard weights directly onto the TPU mesh to avoid
         # placing a full unsharded copy on a single device (OOM for large MoE).
         ep_sharding = NamedSharding(self.mesh, P(ShardingAxisName.EXPERT))
-        w13_weight = _load_weight_for_layer(layer, "w13_weight", ep_sharding)
-        w2_weight = _load_weight_for_layer(layer, "w2_weight", ep_sharding)
+        # Staging on host builds each expert weight at `ep_sharding` directly.
+        # Without it, `t2j` lands the whole tensor on one device, and on the
+        # multi-host Ray path `shard_moe_weights` then pulls every slice back to
+        # host before placing it on its owner device.
+        on_host = envs.MOE_STAGE_WEIGHTS_ON_HOST
+        w13_weight = _load_weight_for_layer(layer,
+                                            "w13_weight",
+                                            ep_sharding,
+                                            stage_on_host=on_host)
+        w2_weight = _load_weight_for_layer(layer,
+                                           "w2_weight",
+                                           ep_sharding,
+                                           stage_on_host=on_host)
         # Free CPU memory immediately
         _free_torch_storage(layer.w13_weight)
         _free_torch_storage(layer.w2_weight)
@@ -446,8 +458,14 @@ class VllmUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod,
         delattr(layer, 'w2_weight')
 
         if self.moe.has_bias:
-            w13_bias = _load_weight_for_layer(layer, "w13_bias", ep_sharding)
-            w2_bias = _load_weight_for_layer(layer, "w2_bias", ep_sharding)
+            w13_bias = _load_weight_for_layer(layer,
+                                              "w13_bias",
+                                              ep_sharding,
+                                              stage_on_host=on_host)
+            w2_bias = _load_weight_for_layer(layer,
+                                             "w2_bias",
+                                             ep_sharding,
+                                             stage_on_host=on_host)
             _free_torch_storage(layer.w13_bias)
             _free_torch_storage(layer.w2_bias)
             delattr(layer, 'w13_bias')
