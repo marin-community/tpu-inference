@@ -16,8 +16,9 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
-from jax.experimental.layout import Layout
-from jax.sharding import Mesh, NamedSharding, PartitionSpec
+from jax.experimental.layout import Format, Layout
+from jax.sharding import (Mesh, NamedSharding, PartitionSpec,
+                          SingleDeviceSharding)
 from torchax.tensor import Tensor
 from vllm.model_executor.layers.fused_moe.activation import MoEActivation
 
@@ -607,17 +608,10 @@ def _get_moe_weight_shardings(
             )
 
 
-def shard_moe_weights(
-    weights: FusedMoEWeights,
-    moe_backend: MoEBackend,
-    mesh: Mesh,
-) -> FusedMoEWeights:
-
-    weight_shardings = _get_moe_weight_shardings(weights, moe_backend, mesh)
-
+def _get_moe_weight_layouts(moe_backend: MoEBackend) -> FusedMoEWeights:
     match moe_backend:
         case MoEBackend.FUSED_MOE:
-            weight_layouts = FusedMoEWeights(
+            return FusedMoEWeights(
                 w13_weight=Layout((0, 1, 2, 3)),
                 w13_weight_scale=Layout((0, 1, 2, 3, 4)),
                 w13_bias=Layout((0, 1, 2, 3)),
@@ -626,7 +620,7 @@ def shard_moe_weights(
                 w2_bias=Layout((0, 1, 2)),
             )
         case MoEBackend.GMM_TP | MoEBackend.GMM_EP:
-            weight_layouts = FusedMoEWeights(
+            return FusedMoEWeights(
                 w13_weight=Layout((0, 1, 2)),
                 w13_weight_scale=Layout((0, 1, 2, 3)),
                 w13_bias=Layout((0, 1, 2)),
@@ -635,6 +629,16 @@ def shard_moe_weights(
                 w2_bias=Layout((0, 1, 2)),
             )
 
+
+def shard_moe_weights(
+    weights: FusedMoEWeights,
+    moe_backend: MoEBackend,
+    mesh: Mesh,
+) -> FusedMoEWeights:
+
+    weight_shardings = _get_moe_weight_shardings(weights, moe_backend, mesh)
+    weight_layouts = _get_moe_weight_layouts(moe_backend)
+
     for field in fields(FusedMoEWeights):
         key = field.name
         if (weight := getattr(weights, key, None)) is not None:
@@ -642,6 +646,42 @@ def shard_moe_weights(
             sharding = getattr(weight_shardings, key)
             weight = general_device_put(weight, sharding, layout=layout)
             setattr(weights, key, weight)
+    return weights
+
+
+def shard_host_local_moe_weights(
+    weights: FusedMoEWeights,
+    moe_backend: MoEBackend,
+    mesh: Mesh,
+) -> FusedMoEWeights:
+    """Like `shard_moe_weights`, for weights held whole on this host's devices.
+
+    Each host fills only the shards of its own devices, so nothing crosses
+    hosts. That matters under the streaming loader: every host processes an
+    MoE layer as soon as its own load finishes it, so hosts reach the layers
+    in different orders. A cross-host transfer issued from here would pair
+    one host's layer with another host's and silently mix their weights.
+    """
+    weight_shardings = _get_moe_weight_shardings(weights, moe_backend, mesh)
+    weight_layouts = _get_moe_weight_layouts(moe_backend)
+
+    for field in fields(FusedMoEWeights):
+        key = field.name
+        if (weight := getattr(weights, key, None)) is None:
+            continue
+        layout = getattr(weight_layouts, key)
+        sharding = getattr(weight_shardings, key)
+        index_map = sharding.addressable_devices_indices_map(weight.shape)
+        # A layout can only be set within one device set, hence two puts.
+        shards = [
+            jax.device_put(jax.device_put(weight[index], device),
+                           Format(layout, SingleDeviceSharding(device)))
+            for device, index in index_map.items()
+        ]
+        setattr(
+            weights, key,
+            jax.make_array_from_single_device_arrays(weight.shape, sharding,
+                                                     shards))
     return weights
 
 

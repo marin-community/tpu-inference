@@ -30,12 +30,12 @@ from vllm.distributed.parallel_state import (ensure_model_parallel_initialized,
                                              init_distributed_environment)
 from vllm.engine.arg_utils import EngineArgs
 from vllm.forward_context import set_forward_context
+from vllm.model_executor.layers.fused_moe import RoutedExperts
 from vllm.model_executor.layers.linear import (ColumnParallelLinear,
                                                LinearBase,
                                                MergedColumnParallelLinear,
                                                QKVParallelLinear,
                                                RowParallelLinear)
-from vllm.model_executor.layers.fused_moe import RoutedExperts
 from vllm.model_executor.model_loader import get_model as vllm_get_model
 
 from tests.layers.common import utils as test_utils
@@ -1044,7 +1044,12 @@ def test_unquantized_moe_weight_loads_follow_moe_stage_weights_on_host(
     assert set(loaded) == {"w13_weight", "w2_weight"}
     for call in loaded.values():
         assert call.kwargs["stage_on_host"] is stage_on_host
-        # Host staging is only sound because the weight is built at the
-        # sharding the expert weights are processed at.
-        assert call.args[2] == NamedSharding(
-            mesh, P(ShardingAxisName.EXPERT))
+        sharding = call.args[2]
+        if stage_on_host:
+            # Staged weights must stay on this host's devices: hosts process
+            # MoE layers in different orders, so a cross-host op would pair
+            # different layers.
+            assert set(sharding.mesh.devices.flat) == set(jax.local_devices())
+            assert sharding.spec == P("host_expert")
+        else:
+            assert sharding == NamedSharding(mesh, P(ShardingAxisName.EXPERT))
