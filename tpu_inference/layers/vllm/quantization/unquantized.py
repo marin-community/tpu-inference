@@ -14,6 +14,8 @@
 
 from typing import Any, Callable, Optional
 
+import os
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -444,7 +446,8 @@ class VllmUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod,
         # host before placing it on its owner device.
         on_host = envs.MOE_STAGE_WEIGHTS_ON_HOST
         global _DEBUG_COMPARED
-        if on_host and _DEBUG_COMPARED < 2:
+        logger.warning(f"[stage-order] {getattr(layer, 'layer_name', None)} pid={os.getpid()} proc={jax.process_index()}")
+        if on_host and _DEBUG_COMPARED < 0:
             _DEBUG_COMPARED += 1
             _debug_compare_staging(self, layer, ep_sharding)
         w13_weight = _load_weight_for_layer(layer,
