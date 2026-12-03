@@ -36,13 +36,15 @@ from vllm.model_executor.layers.quantization.base_config import (
 from vllm.model_executor.layers.vocab_parallel_embedding import (
     ParallelLMHead, UnquantizedEmbeddingMethod, VocabParallelEmbedding)
 
+from tpu_inference import envs
 from tpu_inference.layers.common.moe import \
     FusedMoEMethodBase as TpuFusedMoEMethodBase
 from tpu_inference.layers.common.process_weights.linear_weights import (
     LinearWeights, process_linear_weights, shard_linear_weights,
     to_parameter_list)
 from tpu_inference.layers.common.process_weights.moe_weights import (
-    FusedMoEWeights, process_unquantized_moe_weights, shard_moe_weights)
+    FusedMoEWeights, process_unquantized_moe_weights,
+    shard_host_local_moe_weights, shard_moe_weights)
 from tpu_inference.layers.common.quant_methods import UNQUANTIZED
 from tpu_inference.layers.common.quantization import \
     unquantized as common_unquantized
@@ -132,6 +134,15 @@ def _load_weight_on_host(tensor: torch.Tensor,
     # left to whoever consumes the array.
     jax.block_until_ready(array)
     return array
+
+
+def _host_local_expert_sharding(mesh: Mesh) -> NamedSharding:
+    """Split the expert axis over this host's devices of `mesh`."""
+    devices = [
+        d for d in mesh.devices.flat if d.process_index == jax.process_index()
+    ]
+    return NamedSharding(Mesh(np.array(devices), ("host_expert", )),
+                         P("host_expert"))
 
 
 def _load_weight_for_layer(
@@ -437,8 +448,24 @@ class VllmUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod,
         # Under Pathways, shard weights directly onto the TPU mesh to avoid
         # placing a full unsharded copy on a single device (OOM for large MoE).
         ep_sharding = NamedSharding(self.mesh, P(ShardingAxisName.EXPERT))
-        w13_weight = _load_weight_for_layer(layer, "w13_weight", ep_sharding)
-        w2_weight = _load_weight_for_layer(layer, "w2_weight", ep_sharding)
+        # Without host staging, `t2j` lands the whole tensor on one device, and
+        # on the multi-host Ray path `shard_moe_weights` then pulls every slice
+        # back to host before placing it on its owner device. Host staging
+        # spreads the experts over this host's devices instead and places the
+        # final shards from there. It must not use the global mesh: see
+        # `shard_host_local_moe_weights`.
+        on_host = (envs.MOE_STAGE_WEIGHTS_ON_HOST
+                   and not vllm_envs.VLLM_TPU_USING_PATHWAYS)
+        if on_host:
+            ep_sharding = _host_local_expert_sharding(self.mesh)
+        w13_weight = _load_weight_for_layer(layer,
+                                            "w13_weight",
+                                            ep_sharding,
+                                            stage_on_host=on_host)
+        w2_weight = _load_weight_for_layer(layer,
+                                           "w2_weight",
+                                           ep_sharding,
+                                           stage_on_host=on_host)
         # Free CPU memory immediately
         _free_torch_storage(layer.w13_weight)
         _free_torch_storage(layer.w2_weight)
@@ -446,8 +473,14 @@ class VllmUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod,
         delattr(layer, 'w2_weight')
 
         if self.moe.has_bias:
-            w13_bias = _load_weight_for_layer(layer, "w13_bias", ep_sharding)
-            w2_bias = _load_weight_for_layer(layer, "w2_bias", ep_sharding)
+            w13_bias = _load_weight_for_layer(layer,
+                                              "w13_bias",
+                                              ep_sharding,
+                                              stage_on_host=on_host)
+            w2_bias = _load_weight_for_layer(layer,
+                                             "w2_bias",
+                                             ep_sharding,
+                                             stage_on_host=on_host)
             _free_torch_storage(layer.w13_bias)
             _free_torch_storage(layer.w2_bias)
             delattr(layer, 'w13_bias')
@@ -465,8 +498,8 @@ class VllmUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod,
 
         del w13_weight, w2_weight, w13_bias, w2_bias
 
-        weights = torch_view(
-            shard_moe_weights(weights, self.moe_backend, self.mesh))
+        shard = shard_host_local_moe_weights if on_host else shard_moe_weights
+        weights = torch_view(shard(weights, self.moe_backend, self.mesh))
         layer.w13_weight = Parameter(weights.w13_weight, requires_grad=False)
         layer.w2_weight = Parameter(weights.w2_weight, requires_grad=False)
 
