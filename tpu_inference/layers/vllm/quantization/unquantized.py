@@ -443,6 +443,10 @@ class VllmUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod,
         # multi-host Ray path `shard_moe_weights` then pulls every slice back to
         # host before placing it on its owner device.
         on_host = envs.MOE_STAGE_WEIGHTS_ON_HOST
+        global _DEBUG_COMPARED
+        if on_host and _DEBUG_COMPARED < 2:
+            _DEBUG_COMPARED += 1
+            _debug_compare_staging(self, layer, ep_sharding)
         w13_weight = _load_weight_for_layer(layer,
                                             "w13_weight",
                                             ep_sharding,
@@ -520,3 +524,46 @@ class VllmUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod,
                               x=x,
                               router_logits=router_logits,
                               input_ids=input_ids)
+
+_DEBUG_COMPARED = 0
+
+
+def _debug_compare_staging(method, layer, ep_sharding):
+    """Debug only: build this layer's MoE weights both ways and log the difference."""
+    from jax.experimental import multihost_utils
+    t13, t2 = layer.w13_weight, layer.w2_weight
+    logger.warning(
+        f"[stage-debug] w13 {tuple(t13.shape)} {t13.dtype} contiguous={t13.is_contiguous()} "
+        f"stride={t13.stride()} w2 {tuple(t2.shape)} contiguous={t2.is_contiguous()} "
+        f"ep_sharding={ep_sharding.spec} mesh={dict(method.mesh.shape)} backend={method.moe_backend}")
+    staged13 = _load_weight_on_host(t13, ep_sharding)
+    staged2 = _load_weight_on_host(t2, ep_sharding)
+    logger.warning(f"[stage-debug] staged13 is None={staged13 is None} staged2 is None={staged2 is None}")
+    if staged13 is None or staged2 is None:
+        return
+    old13 = t2j(t13, use_dlpack=False)
+    old2 = t2j(t2, use_dlpack=False)
+
+    @jax.jit
+    def _maxdiff(a, b):
+        return jnp.max(jnp.abs(a.astype(jnp.float32) - b.astype(jnp.float32)))
+
+    # Raw staged input vs the original tensor, before any processing.
+    raw13 = general_device_put(old13, ep_sharding)
+    raw_d = multihost_utils.process_allgather(_maxdiff(raw13, staged13)).max()
+    logger.warning(f"[stage-debug] raw w13 staged-vs-t2j maxdiff={float(raw_d)}")
+
+    def _final(a13, a2):
+        w = process_unquantized_moe_weights(mesh=method.mesh, moe_backend=method.moe_backend,
+                                            activation=layer.activation, w13_weight=a13,
+                                            w13_bias=None, w2_weight=a2, w2_bias=None)
+        return shard_moe_weights(w, method.moe_backend, method.mesh)
+
+    old = _final(old13, old2)
+    new = _final(staged13, staged2)
+    d13 = multihost_utils.process_allgather(_maxdiff(old.w13_weight, new.w13_weight)).max()
+    d2 = multihost_utils.process_allgather(_maxdiff(old.w2_weight, new.w2_weight)).max()
+    logger.warning(f"[stage-debug] final maxdiff w13={float(d13)} w2={float(d2)} "
+                   f"old13 sharding={old.w13_weight.sharding} new13 sharding={new.w13_weight.sharding} "
+                   f"old13 format={getattr(old.w13_weight, 'format', None)} new13 format={getattr(new.w13_weight, 'format', None)}")
+    del old, new, staged13, staged2, old13, old2, raw13
