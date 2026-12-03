@@ -44,6 +44,7 @@ Everything Marin adds on top of upstream, as of this writing:
 | `tpu_inference/runner/token_decision.py` | Registry for the in-process per-step token-decision callback. |
 | `tpu_inference/runner/tpu_runner.py` | Calls that callback from the engine step (hunk in an upstream file). |
 | `tests/models/jax/test_grugmoe.py` | GrugMoE behavior tests. Run on CPU. |
+| `tests/core/test_dp_scheduler_mamba_preemption.py` | A DP-rank preemption frees the request's Mamba slot for the next request. Runs on CPU. |
 | `tests/models/common/test_model_loader.py` | GrugMoE loader/registration coverage. Needs Marin's vLLM fork. |
 | `requirements.txt` | TorchVision pinned to the pair Marin's vLLM stack resolves. |
 | `setup.py` | Source installs report the selected release version. |

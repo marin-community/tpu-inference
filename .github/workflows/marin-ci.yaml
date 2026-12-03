@@ -83,6 +83,9 @@ jobs:
       - name: GrugMoE model tests
         run: uv run --no-project python -m pytest tests/models/jax/test_grugmoe.py -q
 
+      - name: DP preemption frees Mamba slots
+        run: uv run --no-project python -m pytest tests/core/test_dp_scheduler_mamba_preemption.py -q
+
       - name: Marin nightly workflow tests
         run: uv run --no-project python -m pytest infra/nightly/test_nightly.py -q
 
