@@ -530,7 +530,6 @@ _DEBUG_COMPARED = 0
 
 def _debug_compare_staging(method, layer, ep_sharding):
     """Debug only: build this layer's MoE weights both ways and log the difference."""
-    from jax.experimental import multihost_utils
     t13, t2 = layer.w13_weight, layer.w2_weight
     logger.warning(
         f"[stage-debug] w13 {tuple(t13.shape)} {t13.dtype} contiguous={t13.is_contiguous()} "
@@ -544,13 +543,16 @@ def _debug_compare_staging(method, layer, ep_sharding):
     old13 = t2j(t13, use_dlpack=False)
     old2 = t2j(t2, use_dlpack=False)
 
-    @jax.jit
+    replicated = NamedSharding(method.mesh, P())
+
     def _maxdiff(a, b):
-        return jnp.max(jnp.abs(a.astype(jnp.float32) - b.astype(jnp.float32)))
+        out = jax.jit(lambda x, y: jnp.max(jnp.abs(x.astype(jnp.float32) - y.astype(jnp.float32))),
+                      out_shardings=replicated)(a, b)
+        return float(out.addressable_data(0))
 
     # Raw staged input vs the original tensor, before any processing.
     raw13 = general_device_put(old13, ep_sharding)
-    raw_d = multihost_utils.process_allgather(_maxdiff(raw13, staged13)).max()
+    raw_d = _maxdiff(raw13, staged13)
     logger.warning(f"[stage-debug] raw w13 staged-vs-t2j maxdiff={float(raw_d)}")
 
     def _final(a13, a2):
@@ -561,8 +563,8 @@ def _debug_compare_staging(method, layer, ep_sharding):
 
     old = _final(old13, old2)
     new = _final(staged13, staged2)
-    d13 = multihost_utils.process_allgather(_maxdiff(old.w13_weight, new.w13_weight)).max()
-    d2 = multihost_utils.process_allgather(_maxdiff(old.w2_weight, new.w2_weight)).max()
+    d13 = _maxdiff(old.w13_weight, new.w13_weight)
+    d2 = _maxdiff(old.w2_weight, new.w2_weight)
     logger.warning(f"[stage-debug] final maxdiff w13={float(d13)} w2={float(d2)} "
                    f"old13 sharding={old.w13_weight.sharding} new13 sharding={new.w13_weight.sharding} "
                    f"old13 format={getattr(old.w13_weight, 'format', None)} new13 format={getattr(new.w13_weight, 'format', None)}")
