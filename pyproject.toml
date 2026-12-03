@@ -26,6 +26,7 @@ include = [
     "tpu_inference/core/sched/request_transport.py",
     "tests/core/test_dp_request_transport.py",
     "tests/core/test_dp_structured_output.py",
+    "tests/core/test_dp_scheduler_mamba_preemption.py",
     "tpu_inference/runner/structured_decoding_manager.py",
     "tpu_inference/models/jax/grugmoe.py",
     "tpu_inference/layers/common/fused_moe_gmm.py",
