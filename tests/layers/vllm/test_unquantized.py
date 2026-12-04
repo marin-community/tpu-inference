@@ -30,6 +30,7 @@ from vllm.distributed.parallel_state import (ensure_model_parallel_initialized,
                                              init_distributed_environment)
 from vllm.engine.arg_utils import EngineArgs
 from vllm.forward_context import set_forward_context
+from vllm.model_executor.layers.fused_moe import RoutedExperts
 from vllm.model_executor.layers.linear import (ColumnParallelLinear,
                                                LinearBase,
                                                MergedColumnParallelLinear,
@@ -38,8 +39,10 @@ from vllm.model_executor.layers.linear import (ColumnParallelLinear,
 from vllm.model_executor.model_loader import get_model as vllm_get_model
 
 from tests.layers.common import utils as test_utils
+from tpu_inference import envs
 from tpu_inference.layers.common.moe import MoEBackend
 from tpu_inference.layers.common.quantization.configs import QuantLinearConfig
+from tpu_inference.layers.common.sharding import ShardingAxisName
 from tpu_inference.layers.vllm.custom_ops.fused_moe import _all_reduce_over_tp
 from tpu_inference.layers.vllm.interface.moe import FusedMoEFactory
 from tpu_inference.layers.vllm.quantization import get_tpu_quantization_config
@@ -1004,3 +1007,49 @@ def test_load_weight_for_layer_stage_on_host_ignored_under_pathways(
 
     mock_on_host.assert_not_called()
     assert result.shape == STAGED_SHAPE
+
+
+class _StopAfterLoads(Exception):
+    """Ends process_weights_after_loading once the weights are on the mesh."""
+
+
+@pytest.mark.parametrize("stage_on_host", [True, False])
+def test_unquantized_moe_weight_loads_follow_moe_stage_weights_on_host(
+        stage_on_host):
+    """Both bf16 MoE weights stage per UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST."""
+    mesh = test_utils.get_spmd_mesh(jax.local_device_count())
+    moe_config = MagicMock(num_experts=4, has_bias=False)
+    with patch(
+            "tpu_inference.layers.vllm.quantization.unquantized.select_moe_backend_from_fused_moe_config"
+    ):
+        method = VllmUnquantizedFusedMoEMethod(moe_config, mesh)
+    # A real RoutedExperts without its (heavy) constructor, so the isinstance
+    # check in process_weights_after_loading sees what it expects.
+    layer = RoutedExperts.__new__(RoutedExperts)
+    torch.nn.Module.__init__(layer)
+    layer.activation = MagicMock(value="silu")
+    layer.w13_weight = torch.randn(4, 16, 8, dtype=torch.bfloat16)
+    layer.w2_weight = torch.randn(4, 8, 8, dtype=torch.bfloat16)
+
+    with patch("tpu_inference.layers.vllm.quantization.unquantized._load_weight_for_layer"
+               ) as mock_load, \
+         patch("tpu_inference.layers.vllm.quantization.unquantized._free_torch_storage"), \
+         patch("tpu_inference.layers.vllm.quantization.unquantized.process_unquantized_moe_weights",
+               side_effect=_StopAfterLoads), \
+         patch.object(envs, "UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST", stage_on_host):
+        with pytest.raises(_StopAfterLoads):
+            method.process_weights_after_loading(layer)
+
+    loaded = {call.args[1]: call for call in mock_load.call_args_list}
+    assert set(loaded) == {"w13_weight", "w2_weight"}
+    for call in loaded.values():
+        assert call.kwargs["stage_on_host"] is stage_on_host
+        sharding = call.args[2]
+        if stage_on_host:
+            # Staged weights must stay on this host's devices: hosts process
+            # MoE layers in different orders, so a cross-host op would pair
+            # different layers.
+            assert set(sharding.mesh.devices.flat) == set(jax.local_devices())
+            assert sharding.spec == P("host_expert")
+        else:
+            assert sharding == NamedSharding(mesh, P(ShardingAxisName.EXPERT))

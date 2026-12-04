@@ -20,12 +20,14 @@ import numpy as np
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 
+from tests.layers.common import utils as test_utils
 from tpu_inference.layers.common.moe import MoEBackend
 from tpu_inference.layers.common.process_weights.linear_weights import (
     LinearWeights, shard_linear_weights)
 from tpu_inference.layers.common.process_weights.moe_weights import (
     FusedMoEWeights, W13PaddingConfig, _process_quantized_moe_weights_impl,
-    get_w13_padding_config, process_w13_for_gmm)
+    get_w13_padding_config, process_w13_for_gmm, shard_host_local_moe_weights,
+    shard_moe_weights)
 from tpu_inference.layers.common.sharding import ShardingAxisName
 
 
@@ -204,6 +206,44 @@ class TestProcessWeights(unittest.TestCase):
         self.assertEqual(sum(w2_local_shapes), tp_size)
         for s_size in w2_local_shapes:
             self.assertEqual(s_size, 1)
+
+
+def _moe_weights(backend, sharding):
+    rng = np.random.default_rng(0)
+    # The fused kernel keeps w13 as (experts, 2, in, out).
+    w13 = (8, 2, 16, 16) if backend == MoEBackend.FUSED_MOE else (8, 16, 32)
+    shapes = {
+        "w13_weight": w13,
+        "w13_bias": w13[:-2] + (1, w13[-1]),
+        "w2_weight": (8, 16, 16),
+        "w2_bias": (8, 1, 16),
+    }
+    return FusedMoEWeights(w13_weight_scale=None,
+                           w2_weight_scale=None,
+                           **{
+                               name:
+                               jax.device_put(
+                                   rng.standard_normal(shape).astype(
+                                       jnp.bfloat16), sharding)
+                               for name, shape in shapes.items()
+                           })
+
+
+def test_shard_host_local_moe_weights_matches_shard_moe_weights():
+    """Same values and shardings as `shard_moe_weights` for every backend."""
+    mesh = test_utils.get_spmd_mesh(jax.device_count())
+    host_mesh = Mesh(np.array(jax.local_devices()), ("host_expert", ))
+    host_sharding = NamedSharding(host_mesh, P("host_expert"))
+    for backend in (MoEBackend.GMM_TP, MoEBackend.GMM_EP,
+                    MoEBackend.FUSED_MOE):
+        expected = shard_moe_weights(_moe_weights(backend, host_sharding),
+                                     backend, mesh)
+        actual = shard_host_local_moe_weights(
+            _moe_weights(backend, host_sharding), backend, mesh)
+        for name in ("w13_weight", "w13_bias", "w2_weight", "w2_bias"):
+            want, got = getattr(expected, name), getattr(actual, name)
+            assert got.sharding == want.sharding, (backend, name)
+            np.testing.assert_array_equal(np.asarray(got), np.asarray(want))
 
 
 if __name__ == "__main__":
