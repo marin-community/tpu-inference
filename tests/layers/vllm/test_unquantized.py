@@ -1016,7 +1016,7 @@ class _StopAfterLoads(Exception):
 @pytest.mark.parametrize("stage_on_host", [True, False])
 def test_unquantized_moe_weight_loads_follow_moe_stage_weights_on_host(
         stage_on_host):
-    """Both bf16 MoE weights stage per MOE_STAGE_WEIGHTS_ON_HOST."""
+    """Both bf16 MoE weights stage per UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST."""
     mesh = test_utils.get_spmd_mesh(jax.local_device_count())
     moe_config = MagicMock(num_experts=4, has_bias=False)
     with patch(
@@ -1036,7 +1036,7 @@ def test_unquantized_moe_weight_loads_follow_moe_stage_weights_on_host(
          patch("tpu_inference.layers.vllm.quantization.unquantized._free_torch_storage"), \
          patch("tpu_inference.layers.vllm.quantization.unquantized.process_unquantized_moe_weights",
                side_effect=_StopAfterLoads), \
-         patch.object(envs, "MOE_STAGE_WEIGHTS_ON_HOST", stage_on_host):
+         patch.object(envs, "UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST", stage_on_host):
         with pytest.raises(_StopAfterLoads):
             method.process_weights_after_loading(layer)
 
