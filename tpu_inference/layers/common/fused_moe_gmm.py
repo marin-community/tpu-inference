@@ -18,8 +18,13 @@ from typing import Literal
 import jax
 from jax import numpy as jnp
 from jax.sharding import Mesh, NamedSharding
+from jax.experimental.pallas import tpu as pltpu
 from jax.sharding import PartitionSpec as P
-from tokamax._src.ops.experimental.gmm_v2.gmm_v2 import gmm_v2
+from tokamax._src.ops.experimental.gmm_v2.gmm_v2 import (Dimensions,
+                                                          InputConfigs,
+                                                          TileSizes,
+                                                          calculate_tiling,
+                                                          gmm_v2)
 
 import tpu_inference.envs as envs
 from tpu_inference.kernels.collectives.hierrs_sc import wrapper as hier_rs_sc
@@ -100,6 +105,31 @@ def apply_scoring_fn(scoring_fn: str, x: jax.Array) -> jax.Array:
                 f"FusedMoE does not support {scoring_fn} scoring function")
 
 
+# tokamax's gmm_v2 picks tiles whose estimated size fits 90% of VMEM, but the
+# estimate leaves out the kernel's scratch buffers and compiler scratch. On 16 MiB
+# cores (TPU v4) the gap overflows VMEM: Snowball's TP=8 expert matmul
+# (m=512, k=2560, n=512, fused SiLU) picked tile_m=512, estimated at 14.0 MiB, and
+# compiled to 16.22 MiB. There, tiles are picked under this smaller share of VMEM;
+# the compiler's own limit is unchanged.
+_SMALL_VMEM_CAPACITY_BYTES = 16 * 1024 * 1024
+_SMALL_VMEM_TILE_BUDGET_FRACTION = 0.8
+
+
+def moe_tiling(dims: Dimensions,
+               lhs_cfgs: InputConfigs,
+               rhs_cfgs: InputConfigs,
+               vmem_limit_bytes: int,
+               fuse_act: str | None = None) -> TileSizes:
+    """tokamax's tiling, with a tighter tile budget on small-VMEM cores."""
+    capacity = pltpu.get_tpu_info().vmem_capacity_bytes
+    if capacity <= _SMALL_VMEM_CAPACITY_BYTES:
+        vmem_limit_bytes = min(
+            vmem_limit_bytes,
+            int(capacity * _SMALL_VMEM_TILE_BUDGET_FRACTION))
+    return calculate_tiling(dims, lhs_cfgs, rhs_cfgs, vmem_limit_bytes,
+                            fuse_act)
+
+
 def gmm_wrapper(lhs,
                 rhs,
                 rhs_scale,
@@ -118,6 +148,7 @@ def gmm_wrapper(lhs,
         zero_initialize=False,
         fuse_act=fuse_act,
         preferred_element_type=preferred_element_type,
+        tile_info=moe_tiling,
     )
     return gmm_res
 
