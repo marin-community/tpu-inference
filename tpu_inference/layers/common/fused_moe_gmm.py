@@ -17,14 +17,14 @@ from typing import Literal
 
 import jax
 from jax import numpy as jnp
-from jax.sharding import Mesh, NamedSharding
 from jax.experimental.pallas import tpu as pltpu
+from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 from tokamax._src.ops.experimental.gmm_v2.gmm_v2 import (Dimensions,
-                                                          InputConfigs,
-                                                          TileSizes,
-                                                          calculate_tiling,
-                                                          gmm_v2)
+                                                         InputConfigs,
+                                                         TileSizes,
+                                                         calculate_tiling,
+                                                         gmm_v2)
 
 import tpu_inference.envs as envs
 from tpu_inference.kernels.collectives.hierrs_sc import wrapper as hier_rs_sc
@@ -124,8 +124,7 @@ def moe_tiling(dims: Dimensions,
     capacity = pltpu.get_tpu_info().vmem_capacity_bytes
     if capacity <= _SMALL_VMEM_CAPACITY_BYTES:
         vmem_limit_bytes = min(
-            vmem_limit_bytes,
-            int(capacity * _SMALL_VMEM_TILE_BUDGET_FRACTION))
+            vmem_limit_bytes, int(capacity * _SMALL_VMEM_TILE_BUDGET_FRACTION))
     return calculate_tiling(dims, lhs_cfgs, rhs_cfgs, vmem_limit_bytes,
                             fuse_act)
 
