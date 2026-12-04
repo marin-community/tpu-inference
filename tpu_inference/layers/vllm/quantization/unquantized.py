@@ -454,7 +454,7 @@ class VllmUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod,
         # spreads the experts over this host's devices instead and places the
         # final shards from there. It must not use the global mesh: see
         # `shard_host_local_moe_weights`.
-        on_host = (envs.MOE_STAGE_WEIGHTS_ON_HOST
+        on_host = (envs.UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST
                    and not vllm_envs.VLLM_TPU_USING_PATHWAYS)
         if on_host:
             ep_sharding = _host_local_expert_sharding(self.mesh)
