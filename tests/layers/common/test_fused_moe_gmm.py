@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
 from unittest import mock
 
 import jax.numpy as jnp
@@ -20,8 +19,8 @@ from absl.testing import absltest, parameterized
 from jax._src import tpu_info
 from jax.experimental.pallas import tpu as pltpu
 from tokamax._src.ops.experimental.gmm_v2.gmm_v2 import (Dimensions,
-                                                          InputConfigs,
-                                                          calculate_tiling)
+                                                         InputConfigs,
+                                                         calculate_tiling)
 
 from tpu_inference.layers.common.fused_moe_gmm import moe_tiling
 
@@ -32,7 +31,9 @@ _SNOWBALL_TP8 = Dimensions(size_m=512,
                            size_group=256,
                            size_lhs_group=256,
                            size_lhs_sublane=8)
-_BF16 = InputConfigs(quant_dtype=None, quant_block_size=None, dtype=jnp.bfloat16)
+_BF16 = InputConfigs(quant_dtype=None,
+                     quant_block_size=None,
+                     dtype=jnp.bfloat16)
 
 
 def _tiles(chip, tile_fn):
