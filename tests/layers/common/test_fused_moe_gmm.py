@@ -16,7 +16,6 @@ from unittest import mock
 
 import jax.numpy as jnp
 from absl.testing import absltest, parameterized
-from jax._src import tpu_info
 from jax.experimental.pallas import tpu as pltpu
 from tokamax._src.ops.experimental.gmm_v2.gmm_v2 import (Dimensions,
                                                          InputConfigs,
@@ -37,7 +36,7 @@ _BF16 = InputConfigs(quant_dtype=None,
 
 
 def _tiles(chip, tile_fn):
-    info = tpu_info.get_tpu_info_for_chip(chip, 1)
+    info = pltpu.get_tpu_info_for_chip(chip, 1)
     limit = int(info.vmem_capacity_bytes * 0.9)
     with mock.patch.object(pltpu, "get_tpu_info", return_value=info):
         return tile_fn(_SNOWBALL_TP8, _BF16, _BF16, limit, "silu")
@@ -48,12 +47,12 @@ class MoeTilingTest(parameterized.TestCase):
     def test_v4_snowball_tp8_picks_a_tile_that_leaves_vmem_headroom(self):
         # tokamax alone picks tile_m=512, which compiled to 16.22 MiB of v4's 16 MiB.
         self.assertEqual(
-            _tiles(tpu_info.ChipVersion.TPU_V4, calculate_tiling).tile_m, 512)
+            _tiles(pltpu.ChipVersion.TPU_V4, calculate_tiling).tile_m, 512)
         self.assertEqual(
-            _tiles(tpu_info.ChipVersion.TPU_V4, moe_tiling).tile_m, 384)
+            _tiles(pltpu.ChipVersion.TPU_V4, moe_tiling).tile_m, 384)
 
-    @parameterized.parameters(tpu_info.ChipVersion.TPU_V5P,
-                              tpu_info.ChipVersion.TPU_V6E)
+    @parameterized.parameters(pltpu.ChipVersion.TPU_V5P,
+                              pltpu.ChipVersion.TPU_V6E)
     def test_large_vmem_chips_keep_tokamax_tiling(self, chip):
         self.assertEqual(_tiles(chip, moe_tiling),
                          _tiles(chip, calculate_tiling))
