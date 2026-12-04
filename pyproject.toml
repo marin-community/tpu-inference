@@ -30,6 +30,7 @@ include = [
     "tpu_inference/runner/structured_decoding_manager.py",
     "tpu_inference/models/jax/grugmoe.py",
     "tpu_inference/layers/common/fused_moe_gmm.py",
+    "tests/layers/common/test_fused_moe_gmm.py",
     "tpu_inference/layers/vllm/interface/moe.py",
     "tests/layers/vllm/test_grug_router.py",
     "tpu_inference/layers/vllm/process_weights/cleanup_sharding.py",
