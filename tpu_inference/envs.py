@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     MOE_REQUANTIZE_WEIGHT_DTYPE: str = ""
     MOE_REQUANTIZE_CLIP_PERCENTILE: float | None = None
     MOE_STAGE_WEIGHTS_ON_HOST: bool = False
+    UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST: bool = False
     ATTN_BUCKETIZED_NUM_REQS: bool = False
     ATTN_CUSTOM_NUM_REQS_BUCKETS: list[int] = []
     LAYOUT_Q_PROJ_AS_NDH: bool = False
@@ -327,6 +328,14 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # stage the full tensor on device regardless.
     "MOE_STAGE_WEIGHTS_ON_HOST":
     env_bool("MOE_STAGE_WEIGHTS_ON_HOST", default=False),
+    # Stage unquantized MoE expert weights from host memory onto each host's
+    # own devices, process them there, and place the final shards without any
+    # cross-host transfer. Separate from MOE_STAGE_WEIGHTS_ON_HOST because the
+    # FP8 path still stages at the global expert sharding, which is unsafe
+    # when hosts finish streaming layers in different orders. Opt-in; ignored
+    # under Pathways.
+    "UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST":
+    env_bool("UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST", default=False),
     # By default, it only use max_reqs for attentions. But if set true, it
     # will precompile max_reqs to power-of-twos between min and max reqs,
     # and attention will have the num_reqs closer to actual num_reqs. This

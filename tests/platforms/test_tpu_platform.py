@@ -101,6 +101,10 @@ class TestTpuPlatform:
         """
         assert "MOE_STAGE_WEIGHTS_ON_HOST" in TpuPlatform.additional_env_vars
         assert "MOE_STAGE_WEIGHTS_ON_HOST" in envs.environment_variables
+        assert ("UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST"
+                in TpuPlatform.additional_env_vars)
+        assert ("UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST"
+                in envs.environment_variables)
 
     def test_get_device_total_memory(self):
         with pytest.raises(NotImplementedError):
