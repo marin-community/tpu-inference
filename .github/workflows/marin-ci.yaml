@@ -86,6 +86,9 @@ jobs:
       - name: DP preemption frees Mamba slots
         run: uv run --no-project python -m pytest tests/core/test_dp_scheduler_mamba_preemption.py -q
 
+      - name: MoE gmm tiling tests
+        run: uv run --no-project python -m pytest tests/layers/common/test_fused_moe_gmm.py -q
+
       - name: Marin nightly workflow tests
         run: uv run --no-project python -m pytest infra/nightly/test_nightly.py -q
 
